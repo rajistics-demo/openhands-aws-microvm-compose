@@ -8,12 +8,14 @@ Run as a separate Compose service on a runtime origin distinct from the app.
 
 import asyncio
 import os
+from typing import Any
 from urllib.parse import unquote
 
 import aiohttp
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 from starlette.websockets import WebSocketDisconnect
 
 from openhands.app_server.errors import SandboxError
@@ -21,11 +23,21 @@ from openhands.app_server.sandbox.lambda_microvm_client import (
     ID_PATTERN,
     LAMBDA_BACKEND,
     PORTS,
+    PREVIEW_PORTS,
+    LambdaMicrovmClient,
     get_lambda_client,
 )
-from openhands.app_server.sandbox.sandbox_store import StoredSandbox
+from openhands.app_server.sandbox.lambda_microvm_service import check_lambda_capacity
+from openhands.app_server.sandbox.sandbox_store import (
+    LifecycleState,
+    StoredSandbox,
+    mark_running,
+)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+PREVIEW_WAKE_ENABLED = os.getenv('LAMBDA_PREVIEW_WAKE', 'false').lower() == 'true'
+PREVIEW_WAKE_SECONDS = 12
+_wake_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
 HOP_HEADERS = {
     'host',
     'connection',
@@ -52,8 +64,95 @@ def forwarded_headers(headers: list[tuple[bytes, bytes]]) -> dict[str, str]:
     }
 
 
-async def target(sandbox_id: str, port: int, path: str) -> tuple[str, str]:
-    if not ID_PATTERN.fullmatch(sandbox_id) or port not in PORTS:
+async def _resume_preview(
+    aws: LambdaMicrovmClient, sandbox_id: str
+) -> dict[str, Any]:
+    from storage.database import a_session_maker
+
+    try:
+        async with asyncio.timeout(PREVIEW_WAKE_SECONDS), a_session_maker() as db:
+            owner = await db.scalar(
+                select(StoredSandbox.created_by_user_id).where(
+                    StoredSandbox.id == sandbox_id,
+                    StoredSandbox.backend == LAMBDA_BACKEND,
+                )
+            )
+            if owner is None:
+                raise HTTPException(404)
+            try:
+                await check_lambda_capacity(
+                    db,
+                    aws,
+                    owner,
+                    int(os.getenv('LAMBDA_SANDBOX_LIMIT', '2')) - 1,
+                    sandbox_id,
+                )
+            except SandboxError as exc:
+                if exc.status_code == 409:
+                    raise HTTPException(409, 'Lambda sandbox capacity reached') from exc
+                raise
+
+            row = await db.scalar(
+                select(StoredSandbox)
+                .where(
+                    StoredSandbox.id == sandbox_id,
+                    StoredSandbox.backend == LAMBDA_BACKEND,
+                )
+                .options(
+                    load_only(
+                        StoredSandbox.lifecycle_state,
+                        StoredSandbox.state_changed_at,
+                        StoredSandbox.last_active_at,
+                    )
+                )
+                .with_for_update()
+            )
+            if row is None:
+                raise HTTPException(404)
+            info = await aws.info(sandbox_id)
+            if info and info['state'] == 'SUSPENDED':
+                await aws.request_resume(sandbox_id)
+            while info and info['state'] not in ('TERMINATED', 'TERMINATING', 'FAILED'):
+                if info['state'] == 'RUNNING':
+                    if row.lifecycle_state != LifecycleState.RUNNING:
+                        mark_running(row)
+                    await db.commit()
+                    return info
+                await asyncio.sleep(0.25)
+                info = await aws.info(sandbox_id)
+            raise HTTPException(410, 'Sandbox expired or terminated')
+    except LookupError as exc:
+        raise HTTPException(410, 'Sandbox expired or terminated') from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            503, 'Sandbox resuming', headers={'Retry-After': '2'}
+        ) from exc
+
+
+async def _wake_preview(
+    aws: LambdaMicrovmClient, sandbox_id: str
+) -> dict[str, Any]:
+    task = _wake_tasks.get(sandbox_id)
+    if task is None:
+        task = asyncio.create_task(_resume_preview(aws, sandbox_id))
+        _wake_tasks[sandbox_id] = task
+
+        def forget(finished: asyncio.Task[dict[str, Any]]) -> None:
+            _wake_tasks.pop(sandbox_id, None)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(forget)
+    return await asyncio.shield(task)
+
+
+async def target(
+    sandbox_id: str, port: int, path: str, *, allow_wake: bool = False
+) -> tuple[str, str]:
+    preview_enabled = PREVIEW_WAKE_ENABLED and port in PREVIEW_PORTS
+    if not ID_PATTERN.fullmatch(sandbox_id) or (
+        port not in PORTS and not preview_enabled
+    ):
         raise HTTPException(404)
     decoded = unquote(unquote(path)).strip('/')
     if port == 8000 and (decoded == 'api/init' or decoded.startswith('api/init/')):
@@ -63,17 +162,22 @@ async def target(sandbox_id: str, port: int, path: str) -> tuple[str, str]:
     from storage.database import a_session_maker
 
     async with a_session_maker() as db:
-        row = await db.scalar(
-            select(StoredSandbox.id).where(
+        lifecycle_state = await db.scalar(
+            select(StoredSandbox.lifecycle_state).where(
                 StoredSandbox.id == sandbox_id, StoredSandbox.backend == LAMBDA_BACKEND
             )
         )
-        if row is None:
+        if lifecycle_state is None:
             raise HTTPException(404)
     aws = get_lambda_client(os.environ['AWS_REGION'])
     info = await aws.info(sandbox_id)
     if not info or info['state'] in ('TERMINATED', 'TERMINATING'):
         raise HTTPException(410, 'Sandbox expired or terminated')
+    if preview_enabled and allow_wake and (
+        info['state'] == 'SUSPENDED'
+        or (info['state'] == 'RUNNING' and lifecycle_state == LifecycleState.PAUSED)
+    ):
+        info = await _wake_preview(aws, sandbox_id)
     if info['state'] != 'RUNNING':
         raise HTTPException(409, 'Sandbox is not running')
     return aws.endpoint(info), await aws.token(sandbox_id, port)
@@ -90,11 +194,17 @@ async def alive():
 )
 async def proxy_http(request: Request, sandbox_id: str, port: int, path: str):
     try:
-        endpoint, token = await target(sandbox_id, port, path)
+        endpoint, token = await target(
+            sandbox_id, port, path, allow_wake=request.method in ('GET', 'HEAD')
+        )
     except SandboxError as exc:
         raise HTTPException(502, 'Sandbox provider unavailable') from exc
     headers = forwarded_headers(request.scope['headers'])
     headers.update({'X-aws-proxy-auth': token, 'X-aws-proxy-port': str(port)})
+    length = request.headers.get('content-length')
+    if length is not None:
+        headers['Content-Length'] = length
+    has_body = length not in (None, '0') or 'transfer-encoding' in request.headers
     query = request.scope['query_string'].decode('ascii')
     url = f'{endpoint}/{path}' + (f'?{query}' if query else '')
     client = aiohttp.ClientSession(
@@ -106,7 +216,7 @@ async def proxy_http(request: Request, sandbox_id: str, port: int, path: str):
             request.method,
             url,
             headers=headers,
-            data=request.stream(),
+            data=request.stream() if has_body else None,
             allow_redirects=False,
         )
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

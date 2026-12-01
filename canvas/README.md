@@ -47,7 +47,9 @@ and resume alone do not qualify post-expiry workspace recovery.
 The patch applied to a clean copy of the pinned source and passed 66 focused
 tests covering the Pause action, conversation routing, and preview. Those
 checks used the upstream lockfile dependencies already installed for 1.35.0.
-A fresh live provider deployment of this packaged build is still pending.
+A December 1 AWS Compose run verified that this build loads older paginated
+conversation history in a fresh browser while the VM remains suspended. It
+also verified the Pause button against the same VM.
 
 ## Time Pause and reopen in Chromium
 

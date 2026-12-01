@@ -12,7 +12,8 @@ from urllib.parse import urlencode, urlsplit
 
 from fastapi import Request
 from pydantic import Field, SecretStr
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from openhands.app_server.errors import SandboxDeleteRetryError, SandboxError
 from openhands.app_server.sandbox.lambda_microvm_client import (
@@ -66,6 +67,37 @@ STATUS = {
     'TERMINATED': SandboxStatus.MISSING,
     'TERMINATING': SandboxStatus.MISSING,
 }
+
+
+async def check_lambda_capacity(
+    db: AsyncSession,
+    aws: LambdaMicrovmClient,
+    user: str,
+    max_occupied: int,
+    exclude_id: str | None = None,
+) -> None:
+    """Use the same admission transaction for Canvas and preview resumes."""
+    key = int.from_bytes(
+        hashlib.sha256(f'lambda-admission:{user}'.encode()).digest()[:8],
+        'big',
+        signed=True,
+    )
+    await db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': key})
+    ids = select(StoredSandbox.id).where(
+        StoredSandbox.backend == LAMBDA_BACKEND,
+        StoredSandbox.created_by_user_id == user,
+        StoredSandbox.id != exclude_id,
+    )
+    occupied = 0
+    for sandbox_id in await db.scalars(ids):
+        info = await aws.info(sandbox_id)
+        if info and info['state'] in ('RUNNING', 'PENDING'):
+            occupied += 1
+        if occupied > max_occupied:
+            raise SandboxError(
+                'Lambda sandbox capacity reached; queue work until a slot is released',
+                status_code=409,
+            )
 
 
 @dataclass
@@ -212,32 +244,9 @@ class LambdaMicrovmService(ManagedSandboxService):
     ) -> list[str]:
         """Lambda admission never evicts an agent to make room for another job."""
         user = await require_user_id(self.user_context)
-        org = await get_credential_org_id(self.user_context)
-        key = int.from_bytes(
-            hashlib.sha256(f'lambda-admission:{user}:{org}'.encode()).digest()[:8],
-            'big',
-            signed=True,
+        await check_lambda_capacity(
+            self.db_session, self.aws, user, max_num_sandboxes, exclude_id
         )
-        await self.db_session.execute(
-            text('SELECT pg_advisory_xact_lock(:key)'), {'key': key}
-        )
-        page_id = None
-        occupied = 0
-        while True:
-            page = await self.search_sandboxes(page_id=page_id)
-            occupied += sum(
-                item.id != exclude_id
-                and item.status in (SandboxStatus.RUNNING, SandboxStatus.STARTING)
-                for item in page.items
-            )
-            if page.next_page_id is None:
-                break
-            page_id = page.next_page_id
-        if occupied > max_num_sandboxes:
-            raise SandboxError(
-                'Lambda sandbox capacity reached; queue work until a slot is released',
-                status_code=409,
-            )
         return []
 
     async def start_sandbox(

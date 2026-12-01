@@ -14,6 +14,7 @@ from openhands.app_server.errors import SandboxError
 
 LAMBDA_BACKEND = 'lambda-microvm'
 PORTS = (8000, 8001, 8011, 8012)
+PREVIEW_PORTS = (8011, 8012, 12000)
 ID_PATTERN = re.compile(r'microvm-[a-zA-Z0-9-]+\Z')
 
 
@@ -46,6 +47,19 @@ class LambdaMicrovmClient:
                 'Lambda MicroVM control service unavailable', status_code=502
             ) from exc
 
+    async def request_resume(self, sandbox_id: str) -> None:
+        try:
+            await self.call('resume_microvm', microvmIdentifier=sandbox_id)
+        except SandboxError as exc:
+            cause = exc.__cause__
+            if (
+                not isinstance(cause, ClientError)
+                or cause.response['Error']['Code'] != 'ConflictException'
+            ):
+                raise
+            # A concurrent resume or lifecycle transition may already be in flight.
+            # The caller must confirm RUNNING before forwarding any traffic.
+
     async def info(self, sandbox_id: str) -> dict[str, Any] | None:
         if not ID_PATTERN.fullmatch(sandbox_id):
             return None
@@ -62,7 +76,7 @@ class LambdaMicrovmClient:
         return f'https://{host}'
 
     async def token(self, sandbox_id: str, port: int) -> str:
-        if port not in PORTS:
+        if port not in PORTS and port not in PREVIEW_PORTS:
             raise ValueError('Unsupported sandbox port')
         key = (sandbox_id, port)
         async with self._token_lock:

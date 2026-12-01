@@ -22,8 +22,22 @@ CloudWatch log delivery in this example. For a build with logs, scope
 `logs:CreateLogStream` and `logs:PutLogEvents` to an operator-created log group
 with short retention. See [AWS image builds and hooks](https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html).
 
-Run the following from this repository. Supply your own AWS configuration
-and replace the example inputs. Store the bootstrap key outside the repository.
+Run the following from this repository with an authenticated AWS CLI that
+supports `lambda-microvms`. Set `AWS_REGION` to your target Region before
+running discovery. Use the output to get the managed base image ARN and
+pick a version that lists x86-64 support.
+
+| Shell variable | Where to find or set it |
+| --- | --- |
+| `MANAGED_BASE_ARN` | Copy the managed image ARN returned by the first discovery command. |
+| `MANAGED_BASE_VERSION` | Copy a suitable version returned by the second discovery command. |
+| `PILOT_IMAGE_NAME` | Pick a name for the image this installer will create. |
+| `PILOT_BUILD_ROLE_ARN` | Copy the ARN of the Lambda build role you prepared above. |
+| `PILOT_ARTIFACT_URI` | Set the reserved object location, such as `s3://your-private-bucket/firecracker/agent-server.zip`. |
+| `LAMBDA_INIT_KEY_FILE` | Choose an absolute path in a private directory outside the repository. |
+
+Set the variables before running the build. Generate the bootstrap key once
+and reuse it if you retry.
 
 ```bash
 python3 -m venv .venv
@@ -35,7 +49,9 @@ aws lambda-microvms list-managed-microvm-image-versions \
   --region "$AWS_REGION" --image-identifier "$MANAGED_BASE_ARN"
 
 umask 077
-openssl rand -hex 32 > "$LAMBDA_INIT_KEY_FILE"
+if [ ! -f "$LAMBDA_INIT_KEY_FILE" ]; then
+  openssl rand -hex 32 > "$LAMBDA_INIT_KEY_FILE"
+fi
 python scripts/build_image.py \
   --region "$AWS_REGION" --name "$PILOT_IMAGE_NAME" \
   --base-image-arn "$MANAGED_BASE_ARN" --base-image-version "$MANAGED_BASE_VERSION" \
@@ -122,4 +138,5 @@ Start an authorized Canvas conversation bound to that spec and perform the
   callback hostname and the exact callback route and key. Check a real
   Enterprise history event before declaring Pause qualified.
 - **Preview responds with 403.** Verify the operator egress CIDR at the runtime
-  edge. A 409 during pause is expected for this transport.
+  edge. With preview wake disabled, the gateway returns 409 while suspended.
+  See [preview wake](PREVIEW_WAKE.md) for the optional lifecycle behavior.

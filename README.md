@@ -59,8 +59,8 @@ show how to refresh the AWS session when it expires.
 
 Configure the stock Compose app origin in its existing `.env`. From this
 checkout, build the adapter image, then copy the environment example into
-your dedicated evaluation directory. These commands use the
-[tested release combination](#release-compatibility).
+your dedicated evaluation directory. See [Release compatibility](#release-compatibility)
+for the build command for Enterprise 1.103.0.
 
 ```bash
 # Run from the Firecracker repository. Replace the example directory.
@@ -213,13 +213,39 @@ and [provider status](provider.json) for the current validation boundaries.
 
 ## Release compatibility
 
-The Dockerfiles and Compose defaults reproduce the setup tested with Enterprise
-**1.88.0**, Canvas **1.35.0**, and Agent Server **1.60.1-python**.
-The Enterprise adapter applies a source patch to a pinned base image. The
-optional Canvas Pause build also applies a patch to a pinned source revision.
+The main walkthrough uses the default images. The Enterprise adapter applies
+a source patch to a pinned base image. Each newer release needs a build and
+the [verification checks](docs/VALIDATION.md) on an isolated deployment.
 
-Newer releases may work once the patches and image pins are checked against
-them. To qualify another release, build the patched images on an isolated
-deployment, confirm a native conversation starts, then repeat the HTTPS
-preview wake and paginated history checks in the
-[verification guide](docs/VALIDATION.md).
+| Enterprise | Canvas | Agent Server guest | Verified |
+| --- | --- | --- | --- |
+| 1.88.0 | Stock 1.35.0 and pinned 1.35.0 Pause build | 1.60.1-python | HTTPS preview wake and older history while suspended. The pinned build also passed the Canvas Pause check. |
+| [1.103.0](https://github.com/OpenHands/enterprise/releases/tag/1.103.0) | Stock 1.47.0 | 1.60.1-python | The Enterprise patch built as-is. Native conversation startup, HTTPS preview wake, and older history while suspended passed. |
+
+The optional Pause patch in this repo applies to the pinned Canvas 1.35.0
+source. It does not apply cleanly to Canvas 1.47.0. Use the stock Canvas
+image and the Sandbox V1 pause operation for the 1.103.0 setup.
+
+On the isolated 1.103.0 trial, the original HTTPS preview woke the VM in
+0.96 seconds and preserved the app's state. A fresh Canvas 1.47 session
+loaded six pages and displayed older history in 5.54 seconds while the VM
+remained suspended. The history test held the browser's automatic resume
+request while it checked the older page.
+
+### Install with Enterprise 1.103.0
+
+Use the [Enterprise 1.103.0 Compose files](https://github.com/OpenHands/enterprise/tree/1.103.0)
+for the stock installation. For an existing evaluation stack, back up the database
+and application filestore before upgrading. In step 2, build the adapter with
+the verified 1.103.0 base image from the Firecracker repository.
+
+```bash
+sed '1s|^FROM .*|FROM ghcr.io/openhands/enterprise-server@sha256:0ff5ae2e075c7b2ce503457318b1bff7dd669d127760c240f582586c27a3d2fc|' \
+  docker/enterprise.Dockerfile |
+  docker build -f - -t openhands-lambda-enterprise:1.103.0 .
+```
+
+Set `LAMBDA_ENTERPRISE_IMAGE=openhands-lambda-enterprise:1.103.0` in
+`lambda.env` and continue the walkthrough. The stock Compose files for this
+release select Canvas 1.47.0. Keep the normal Canvas service and use the
+same pinned guest image as the default walkthrough.

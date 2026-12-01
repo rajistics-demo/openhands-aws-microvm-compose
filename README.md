@@ -24,9 +24,9 @@ and configuration. You will add a `lambda.env` file there.
 
 | Requirement | What to prepare |
 | --- | --- |
-| OpenHands | Licensed Enterprise **1.88.0** Docker Compose, Canvas **1.35.0**, and permission to pull the pinned images. |
+| OpenHands | A licensed Enterprise Docker Compose evaluation deployment with Canvas and permission to pull the images. |
 | Compose host | A Linux host with Docker Engine and Compose **2.24.4 or later**, disk space for the images and database, and AWS API egress. |
-| AWS | A Region with Lambda MicroVM access, an active x86-64 guest image based on Agent Server **1.60.1-python**, and an image-scoped runtime role. |
+| AWS | A Region with Lambda MicroVM access, an active x86-64 guest image, and an image-scoped runtime role. |
 | HTTPS | Three distinct origins for the OpenHands app, the runtime gateway, and guest callbacks. Use valid TLS certificates and restrict app and preview traffic to the trial network. |
 | Model | A working model profile in the trial organization. The Agent Server needs to reach the configured inference endpoint. |
 
@@ -59,7 +59,8 @@ show how to refresh the AWS session when it expires.
 
 Configure the stock Compose app origin in its existing `.env`. From this
 checkout, build the adapter image, then copy the environment example into
-your dedicated evaluation directory.
+your dedicated evaluation directory. These commands use the
+[tested release combination](#release-compatibility).
 
 ```bash
 # Run from the Firecracker repository. Replace the example directory.
@@ -209,3 +210,16 @@ To restore the original provider, use the original Compose file list and
 retain the database and application storage. See the
 [operator walkthrough](docs/SETUP.md), [preview design](docs/PREVIEW_WAKE.md),
 and [provider status](provider.json) for the current validation boundaries.
+
+## Release compatibility
+
+The Dockerfiles and Compose defaults reproduce the setup tested with Enterprise
+**1.88.0**, Canvas **1.35.0**, and Agent Server **1.60.1-python**.
+The Enterprise adapter applies a source patch to a pinned base image. The
+optional Canvas Pause build also applies a patch to a pinned source revision.
+
+Newer releases may work once the patches and image pins are checked against
+them. To qualify another release, build the patched images on an isolated
+deployment, confirm a native conversation starts, then repeat the HTTPS
+preview wake and paginated history checks in the
+[verification guide](docs/VALIDATION.md).

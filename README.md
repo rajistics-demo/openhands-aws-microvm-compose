@@ -5,11 +5,30 @@ MicroVMs. Enterprise, Canvas, PostgreSQL, Redis, and the runtime gateway run
 on your Compose host. With preview wake enabled, a GET to an existing app
 preview URL can resume its suspended VM and serve the original process.
 
+## What you get with Lambda MicroVMs
+
+- **Run agents in Firecracker VMs.** Start a normal Canvas conversation and
+  run tools inside a VM launched from a pinned Agent Server image. The
+  Enterprise app and its persistent storage run on the Compose host.
+- **Pause and resume the same workspace.** Use the
+  [matching Canvas Pause build](canvas/README.md) to pause an idle or finished
+  conversation. Resuming the same VM restores its files, running processes,
+  and in-memory app state.
+- **Wake an app by opening its preview URL.** Enable preview wake and open
+  the original HTTPS link from the trial network. The gateway resumes the
+  VM and forwards the request, even with Canvas closed. It shares one
+  resume across simultaneous requests to the same VM.
+- **Read saved chat while the VM is asleep.** Canvas loads conversation
+  text and tool history that Enterprise has saved. You can scroll back
+  through older pages while the runtime is suspended or reconnecting.
+- **Set trial limits.** Choose the VM lifetime and sandbox capacity. You
+  can also enable agent-idle suspension after testing the manual flow.
+
 Use a dedicated evaluation deployment and restrict the app and preview
-origins to your trial network. Each VM has a fixed lifetime of at most eight
-hours, including suspended time. The preview URL belongs to that VM and
-returns HTTP 410 after provider expiry while OpenHands still has the sandbox
-record.
+origins to your trial network. AWS counts both running and suspended time
+toward the VM's lifetime of up to eight hours. After AWS expires the VM,
+its preview stops serving and the saved conversation remains available in
+Enterprise.
 
 ## Before you start
 
@@ -220,11 +239,11 @@ the [verification checks](docs/VALIDATION.md) on an isolated deployment.
 | Enterprise | Canvas | Agent Server guest | Verified |
 | --- | --- | --- | --- |
 | 1.88.0 | Stock 1.35.0 and pinned 1.35.0 Pause build | 1.60.1-python | HTTPS preview wake and older history while suspended. The pinned build also passed the Canvas Pause check. |
-| [1.103.0](https://github.com/OpenHands/enterprise/releases/tag/1.103.0) | Stock 1.47.0 | 1.60.1-python | The Enterprise patch built as-is. Native conversation startup, HTTPS preview wake, and older history while suspended passed. |
+| [1.103.0](https://github.com/OpenHands/enterprise/releases/tag/1.103.0) | Stock 1.47.0 and patched 1.47.0 Pause build | 1.60.1-python | Native conversation startup, HTTPS preview wake, and older history on stock Canvas. The patched build passed the Pause button and same-app preview wake checks. |
 
-The optional Pause patch in this repo applies to the pinned Canvas 1.35.0
-source. It does not apply cleanly to Canvas 1.47.0. Use the stock Canvas
-image and the Sandbox V1 pause operation for the 1.103.0 setup.
+The optional [Canvas Pause patches](canvas/README.md) are version-specific.
+Pick the patch for your Canvas release. Use stock Canvas if you prefer to
+pause through the Sandbox V1 API.
 
 On the isolated 1.103.0 trial, the original HTTPS preview woke the VM in
 0.96 seconds and preserved the app's state. A fresh Canvas 1.47 session
@@ -247,5 +266,6 @@ sed '1s|^FROM .*|FROM ghcr.io/openhands/enterprise-server@sha256:0ff5ae2e075c7b2
 
 Set `LAMBDA_ENTERPRISE_IMAGE=openhands-lambda-enterprise:1.103.0` in
 `lambda.env` and continue the walkthrough. The stock Compose files for this
-release select Canvas 1.47.0. Keep the normal Canvas service and use the
-same pinned guest image as the default walkthrough.
+release select Canvas 1.47.0. Use the same pinned guest image as the default
+walkthrough. To pause directly from Canvas, add the
+[Canvas 1.47.0 Pause build](canvas/README.md#build-for-an-isolated-origin).
